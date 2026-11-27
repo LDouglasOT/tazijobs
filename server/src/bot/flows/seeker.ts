@@ -1,14 +1,39 @@
 import { q, one, getSettings } from '../../db.js'
 import { register, onGlobal, states, pickCategories, startForm, type FormField, type Ctx } from '../core.js'
-import { searchJobs, getJob, hasActiveProfile, categoryPath } from '../../services/jobsvc.js'
-import { jobCard, profileCard, ugx, dmy, normalizeMsisdn } from '../../services/fmt.js'
+import { searchJobs, getJob, categoryPath } from '../../services/jobsvc.js'
+import { jobCard, jobPreview, profileCard, ugx, dmy, normalizeMsisdn } from '../../services/fmt.js'
 import { startPayment } from '../../services/payments.js'
 import { push } from '../../services/notify.js'
 
 const JOB_TYPES = ['Full-time', 'Part-time', 'Contract', 'Internship', 'Casual']
 
-// ─────────────────────────── SEARCH (multi-select fields + filters) ───────────────────────────
-register('s_search', { enter: c => pickCategories(c, { key: 'cats', next: 's_filters', intro: 'Which *fields* should I search? Pick as many as you like.' }) })
+// ─────────────────────────── SEARCH (single-tap field → jobs) ───────────────────────────
+register('s_search', {
+  async enter(c) {
+    const roots = await q(
+      `SELECT c.id, c.name, c.emoji,
+         (SELECT count(*) FROM jobs j
+           WHERE j.category_id=c.id AND j.status='active'
+             AND (j.expires_at IS NULL OR j.expires_at > now())
+             AND (j.deadline IS NULL OR j.deadline >= current_date))::int n
+       FROM categories c WHERE c.parent_id IS NULL AND c.is_active ORDER BY c.position, c.name`)
+    if (!roots.length) { await c.say('No fields are set up yet. Please check back soon.'); return c.go('menu') }
+    return c.menu({
+      text: '🔎 *Search jobs*\nTap a field to see the available jobs.',
+      button: 'Choose a field',
+      options: roots.map(r => ({ id: 'c:' + r.id, title: `${r.emoji || '▫️'} ${r.name} (${r.n})` })),
+    })
+  },
+  async on(c, i) {
+    if (i.id?.startsWith('c:')) {
+      c.data.cats = [Number(i.id.slice(2))]
+      delete c.data.filters
+      return c.go('s_results')
+    }
+    if (i.id === 'home') return c.go('menu')
+    return states.s_search.enter!(c)
+  },
+})
 
 register('s_filters', {
   enter: c => startForm(c, {
@@ -50,14 +75,21 @@ async function showJob(c: Ctx, jobId: string, back: string) {
   c.data.job = jobId; c.data.back = back
   c.conv.state = 's_job'
   await c.save()
+  const unlocked = await one('SELECT 1 FROM applications WHERE job_id=$1 AND seeker_id=$2 AND fee_paid', [jobId, c.user.id])
+  const fee = j.application_fee || 0
+  if (fee > 0 && !unlocked) {
+    await c.wa.text(c.jid, jobPreview(j))
+    return c.menu({ text: 'Unlock this job?', options: [{ id: 'apply', title: `💳 Pay ${ugx(fee)} & apply` }, { id: 'save', title: '💾 Save job' }, { id: 'home', title: '🏠 Main menu' }] })
+  }
   await c.wa.text(c.jid, jobCard(j))
-  await c.menu({ text: 'What next?', options: [{ id: 'apply', title: '📨 Apply now' }, { id: 'save', title: '💾 Save job' }, { id: 'more', title: '⋯ More' }, { id: 'home', title: '🏠 Main menu' }] })
+  await c.menu({ text: 'What next?', options: [{ id: 'apply', title: '📨 Apply now' }, { id: 'callback', title: '📞 Request a callback' }, { id: 'save', title: '💾 Save job' }, { id: 'more', title: '⋯ More' }, { id: 'home', title: '🏠 Main menu' }] })
 }
 
 register('s_job', {
   async on(c, i) {
     const jobId = c.data.job
     if (i.id === 'apply') return c.go('s_apply')
+    if (i.id === 'callback') { c.data.job = jobId; return c.go('s_callback') }
     if (i.id === 'save') {
       await q('INSERT INTO saved_jobs(user_id, job_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [c.user.id, jobId])
       await c.say('💾 Saved. Find it under *Saved jobs*.')
@@ -81,15 +113,21 @@ onGlobal('job', async (c, [id]) => showJob(c, id, 's_results'))
 // ─────────────────────────── APPLY ───────────────────────────
 register('s_apply', {
   async enter(c) {
-    if (!(await hasActiveProfile(c.user.id))) {
-      const s = await getSettings()
-      return c.menu({
-        text: `To apply you need an active profile (${ugx(s.seeker_fee)} per month). It also lets employers find and invite you.`,
-        options: [{ id: 'profile', title: '👤 Create / renew profile' }, { id: 'home', title: '🏠 Main menu' }],
-      })
+    const j = await getJob(c.data.job)
+    if (!j) { await c.say('That job is no longer available.'); return c.go('menu') }
+    const existing = await one('SELECT * FROM applications WHERE job_id=$1 AND seeker_id=$2', [c.data.job, c.user.id])
+    const docs = (j.required_documents as any[]) || []
+    if (existing && (existing.documents_complete || (!docs.length && existing.fee_paid))) {
+      await c.say('You have already applied to this job. ✅'); return c.go('menu')
     }
-    const dup = await one('SELECT 1 FROM applications WHERE job_id=$1 AND seeker_id=$2', [c.data.job, c.user.id])
-    if (dup) { await c.say('You have already applied to this job. ✅'); return c.go('menu') }
+    const fee = j.application_fee || 0
+    if (fee > 0 && !existing?.fee_paid) {
+      return c.go('s_pay', { payRef: j.id, payPurpose: 'application_fee', payAmount: fee })
+    }
+    if (existing?.fee_paid) {
+      // already unlocked & (maybe) created at payment time — go straight to note/docs
+      c.data.appId = existing.id
+    }
     return c.menu({
       text: 'Add a short note for the employer (why you are a good fit), or skip:',
       options: [{ id: 'skip', title: '⏭️ Skip' }, { id: 'home', title: '🏠 Menu' }],
@@ -97,112 +135,82 @@ register('s_apply', {
     })
   },
   async on(c, i) {
-    if (i.id === 'profile') return c.go('s_profile')
     if (i.id === 'home') return c.go('menu')
-    if (i.id === 'skip') {
-      const a = await one(
-        `INSERT INTO applications(job_id, seeker_id, note) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id`, [c.data.job, c.user.id, null])
-      if (!a) { await c.say('You have already applied to this job. ✅'); return c.go('menu') }
-      const j = await getJob(c.data.job)
-      const owner = await one('SELECT phone FROM users WHERE id=$1', [j.owner_id])
-      const p = await one('SELECT * FROM seeker_profiles WHERE user_id=$1', [c.user.id])
-      await push(owner.phone, `📨 *New applicant for ${j.title}*\n\n${profileCard({ ...p, phone: c.user.phone }, true)}`, [
-        { id: `app:shortlisted:${a.id}`, title: '⭐ Shortlist' }, { id: `app:rejected:${a.id}`, title: '✖️ Decline' },
-      ])
-      await c.say('✅ *Application sent!* The employer has been notified. You will hear back here.')
-      await c.go('menu')
-      return
-    }
+    if (i.id === 'skip') return finishApplication(c, null)
     const t = (i.text || '').trim()
     if (!t) return
     if (/^menu$/i.test(t)) return c.go('menu')
     const note = /^skip$/i.test(t) ? null : t.slice(0, 600)
-    const a = await one(
-      `INSERT INTO applications(job_id, seeker_id, note) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id`, [c.data.job, c.user.id, note])
-    if (!a) { await c.say('You have already applied to this job. ✅'); return c.go('menu') }
-    const j = await getJob(c.data.job)
-    const owner = await one('SELECT phone FROM users WHERE id=$1', [j.owner_id])
-    const p = await one('SELECT * FROM seeker_profiles WHERE user_id=$1', [c.user.id])
-    await push(owner.phone, `📨 *New applicant for ${j.title}*\n\n${profileCard({ ...p, phone: c.user.phone }, true)}${note ? `\n\n💬 “${note}”` : ''}`, [
-      { id: `app:shortlisted:${a.id}`, title: '⭐ Shortlist' }, { id: `app:rejected:${a.id}`, title: '✖️ Decline' },
-    ])
-    await c.say('✅ *Application sent!* The employer has been notified. You will hear back here.')
-    await c.go('menu')
+    return finishApplication(c, note)
   },
 })
 
-// ─────────────────────────── PROFILE + PAYMENT ───────────────────────────
-const PROFILE_FIELDS: FormField[] = [
-  { key: 'full_name', label: 'Name', prompt: 'What is your *full name*?', type: 'text' },
-  { key: 'headline', label: 'Headline', prompt: 'Your *job title or headline*? e.g. “Civil Engineer” or “Waiter”', type: 'text' },
-  { key: 'location', label: 'Location', prompt: 'Where are you based? (town / district)', type: 'text' },
-  { key: 'experience_years', label: 'Experience', prompt: 'How many *years of experience* do you have? (0 if none)', type: 'number' },
-  { key: 'education', label: 'Education', prompt: 'Highest education, e.g. “Diploma in Procurement”', type: 'text', required: false },
-  { key: 'skills', label: 'Skills', prompt: 'List your key *skills*, separated by commas.', type: 'text' },
-  { key: 'expected_salary', label: 'Expected pay', prompt: 'Expected pay? e.g. UGX 600,000 / month', type: 'text', required: false },
-  { key: 'bio', label: 'About', prompt: 'A short line *about you* (or skip).', type: 'text', required: false },
-]
+/** Create the application, notify the employer, then ask the seeker to confirm each required document. */
+async function finishApplication(c: Ctx, note: string | null) {
+  const a = await one(
+    `INSERT INTO applications(job_id, seeker_id, note, fee_paid, unlocked_at)
+     VALUES($1,$2,$3, true, now())
+     ON CONFLICT (job_id, seeker_id) DO UPDATE SET note=COALESCE(EXCLUDED.note, applications.note)
+     RETURNING id`,
+    [c.data.job, c.user.id, note])
+  if (!a) { await c.say('Could not send your application. Try again.'); return c.go('menu') }
+  c.data.appId = a.id
+  const j = await getJob(c.data.job)
+  const owner = await one('SELECT phone FROM users WHERE id=$1', [j.owner_id])
+  await push(owner.phone, `📨 *New applicant for ${j.title}*\n\n👤 ${c.user.name || 'Applicant'}\n📞 +${c.user.phone}${note ? `\n\n💬 “${note}”` : ''}`, [
+    { id: `app:shortlisted:${a.id}`, title: '⭐ Shortlist' }, { id: `app:rejected:${a.id}`, title: '✖️ Decline' },
+  ])
+  const docs = (j.required_documents as any[]) || []
+  if (docs.length) {
+    c.data.docIndex = 0
+    c.conv.state = 's_docs'; await c.save()
+    return askDoc(c)
+  }
+  await c.say('✅ *Application sent!* The employer has been notified. You will hear back here.')
+  await c.go('menu')
+}
 
-register('s_profile', {
-  async enter(c) {
-    const s = await getSettings()
-    const p = await one('SELECT *, subscription_expires_at > now() AS active FROM seeker_profiles WHERE user_id=$1', [c.user.id])
-    if (!p) {
-      return c.menu({
-        text: `👤 *Create your profile*\nEmployers search profiles and invite people to apply. Your profile costs *${ugx(s.seeker_fee)} per ${s.seeker_period_days} days*, paid by Mobile Money. It takes about 2 minutes.`,
-        options: [{ id: 'create', title: '✨ Create profile' }, { id: 'home', title: '🏠 Main menu' }],
-      })
-    }
-    await c.say(profileCard(p) + `\n\n${p.active ? `✅ Active until *${dmy(p.subscription_expires_at)}*` : '⚠️ *Not active* — renew to apply and be found by employers.'}`)
-    await c.menu({
-      text: 'Manage your profile', button: 'Options',
-      options: [
-        { id: 'renew', title: p.active ? '🔄 Extend by 1 month' : '💳 Activate profile' },
-        { id: 'edit', title: '✏️ Edit details' },
-        { id: 'vis', title: p.is_visible ? '🙈 Hide from employers' : '👀 Show to employers' },
-        { id: 'delete', title: '🗑️ Delete my profile' },
-        { id: 'home', title: '🏠 Main menu' },
-      ],
-    })
-  },
+async function askDoc(c: Ctx) {
+  const j = await getJob(c.data.job)
+  const docs = (j.required_documents as any[]) || []
+  const idx = c.data.docIndex
+  const d = docs[idx]
+  await c.menu({
+    text: `📋 *Requirement ${idx + 1}/${docs.length}: ${d.label}*\n${d.description ? d.description + '\n' : ''}Do you have this?`,
+    options: [{ id: 'yes', title: '✅ Yes, I have it' }, { id: 'no', title: '❌ No' }],
+    button: 'Choose',
+  })
+}
+
+register('s_docs', {
   async on(c, i) {
-    if (i.id === 'create' || i.id === 'edit') return startForm(c, { title: 'Your profile', fields: PROFILE_FIELDS, key: 'profile', next: 's_profile_cats' })
-    if (i.id === 'renew') return c.go('s_pay', { payRef: null })
-    if (i.id === 'vis') { await q('UPDATE seeker_profiles SET is_visible = NOT is_visible WHERE user_id=$1', [c.user.id]); return c.go('s_profile') }
-    if (i.id === 'delete') return c.menu({ text: 'Delete your profile permanently?', options: [{ id: 'yes_del', title: 'Yes, delete' }, { id: 'no', title: 'Keep it' }] })
-    if (i.id === 'yes_del') { await q('DELETE FROM seeker_profiles WHERE user_id=$1', [c.user.id]); await c.say('Your profile was deleted.'); return c.go('menu') }
-    if (i.id === 'no') return c.go('s_profile')
-    if (i.id === 'home') return c.go('menu')
-    return states.s_profile.enter!(c)
-  },
-})
-
-register('s_profile_cats', {
-  enter: c => pickCategories(c, { key: 'pcats', next: 's_profile_save', required: true, intro: 'Which *fields* do you work in? Employers find you by these. Pick one or more.' }),
-})
-
-register('s_profile_save', {
-  async enter(c) {
-    const a = c.data.profile || {}
-    const existing = await one('SELECT 1 FROM seeker_profiles WHERE user_id=$1', [c.user.id])
+    const j = await getJob(c.data.job)
+    const docs = (j.required_documents as any[]) || []
+    const idx = c.data.docIndex
+    const d = docs[idx]
+    if (i.id !== 'yes' && i.id !== 'no') return askDoc(c)
     await q(
-      `INSERT INTO seeker_profiles(user_id, full_name, headline, location, experience_years, education, skills, expected_salary, bio, category_ids)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-       ON CONFLICT (user_id) DO UPDATE SET full_name=$2, headline=$3, location=$4, experience_years=$5, education=$6, skills=$7, expected_salary=$8, bio=$9, category_ids=$10, updated_at=now()`,
-      [c.user.id, a.full_name, a.headline || null, a.location || null, a.experience_years ?? 0, a.education || null, a.skills || null, a.expected_salary || null, a.bio || null, c.data.pcats || []])
-    await q('UPDATE users SET name=COALESCE(name,$2) WHERE id=$1', [c.user.id, a.full_name])
-    await c.say('✅ Profile saved.')
-    const active = await hasActiveProfile(c.user.id)
-    return existing && active ? c.go('menu') : c.go('s_pay', { payRef: null })
+      `INSERT INTO application_documents(application_id, doc_key, doc_label, note)
+       VALUES($1,$2,$3,$4)`,
+      [c.data.appId, d.key, d.label, i.id === 'yes' ? 'Has it' : 'Missing'])
+    c.data.docIndex = idx + 1
+    if (c.data.docIndex >= docs.length) {
+      await q('UPDATE applications SET documents_complete=true WHERE id=$1', [c.data.appId])
+      await c.say('✅ *Application complete!* The employer has your details. You will hear back here.')
+      return c.go('menu')
+    }
+    return askDoc(c)
   },
 })
 
+// ─────────────────────────── PAYMENT ───────────────────────────
 // pay with Mobile Money
 register('s_pay', {
   async enter(c) {
     const s = await getSettings()
     if (!c.data.payRef) { c.data.payAmount = s.seeker_fee; c.data.payPurpose = 'profile_subscription' }
-    const feeText = c.data.payRef ? 'this job posting' : `${s.seeker_period_days} days of profile access`
+    const feeText = c.data.payPurpose === 'application_fee' ? 'this job application'
+      : c.data.payRef ? 'this job posting' : `${s.seeker_period_days} days of profile access`
     await c.menu({
       text: `💳 *Pay ${ugx(c.data.payAmount)}* for ${feeText}.\n\nUse your WhatsApp number (*+${c.user.phone}*) for Mobile Money, or enter a different one?`,
       options: [{ id: 'same', title: 'Use this number' }, { id: 'other', title: 'Another number' }, { id: 'home', title: 'Pay later' }],
@@ -293,13 +301,8 @@ onGlobal('inv', async (c, [action, id]) => {
   }
   if (inv.status !== 'pending') return c.say(`You already responded to this invitation (${inv.status}).`)
   if (action === 'accept') {
-    if (!(await hasActiveProfile(c.user.id))) {
-      await c.say('Your profile subscription has expired — renew it so the employer can reach you.')
-      return c.go('s_pay', { payRef: null })
-    }
     await q(`UPDATE invites SET status='accepted' WHERE id=$1`, [id])
-    const p = await one('SELECT * FROM seeker_profiles WHERE user_id=$1', [c.user.id])
-    await push(inv.employer_phone, `✅ *${p.full_name}* accepted your invitation for *${inv.title}*.\n\n📞 +${c.user.phone}\nhttps://wa.me/${c.user.phone}`)
+    await push(inv.employer_phone, `✅ *${c.user.name || 'A candidate'}* accepted your invitation for *${inv.title}*.\n\n📞 +${c.user.phone}\nhttps://wa.me/${c.user.phone}`)
     await c.say(`✅ Accepted. *${inv.company}* now has your contact and will reach out. You can also apply to the job directly.`)
     return c.menu({ text: 'Apply now?', options: [{ id: `job:${inv.jid}`, title: '📨 View & apply' }, { id: 'home', title: '🏠 Main menu' }] })
   }
@@ -310,25 +313,62 @@ onGlobal('inv', async (c, [action, id]) => {
   }
 })
 
-register('s_alerts', {
+register('s_callback', {
   async enter(c) {
-    const p = await one('SELECT alerts_enabled FROM seeker_profiles WHERE user_id=$1', [c.user.id])
-    if (!p) { await c.say('Alerts come with your profile. Create one first.'); return c.go('s_profile') }
+    const j = c.data.job ? await getJob(c.data.job) : null
     await c.menu({
-      text: `🔔 Job alerts are *${p.alerts_enabled ? 'ON' : 'OFF'}*. We message you when a job matching your chosen fields is posted.`,
-      options: [{ id: 'pick', title: '🎯 Choose fields' }, { id: 'toggle', title: p.alerts_enabled ? '🔕 Turn off' : '🔔 Turn on' }, { id: 'home', title: '🏠 Main menu' }],
+      text: `📞 *Request a callback*\nOur team will call you on *+${c.user.phone}*${j ? ` about *${j.title}*` : ''}. Shall we have someone call you?`,
+      options: [{ id: 'yes', title: '✅ Yes, call me' }, { id: 'home', title: '🏠 Cancel' }],
+      button: 'Choose',
     })
   },
   async on(c, i) {
-    if (i.id === 'pick') return pickCategories(c, { key: 'acats', next: 's_alerts_save', intro: 'Which *fields* should trigger alerts?' })
-    if (i.id === 'toggle') { await q('UPDATE seeker_profiles SET alerts_enabled = NOT alerts_enabled WHERE user_id=$1', [c.user.id]); return c.go('s_alerts') }
+    if (i.id !== 'yes') return c.go('menu')
+    const j = c.data.job ? await getJob(c.data.job) : null
+    const op = j?.field_operator_id ? await one('SELECT * FROM field_operators WHERE id=$1', [j.field_operator_id]) : null
+    await one(
+      `INSERT INTO callback_requests(user_id, phone, name, job_id, operator_id, message)
+       VALUES($1,$2,$3,$4,$5,$6) RETURNING id`,
+      [c.user.id, c.user.phone, c.user.name, j?.id || null, op?.id || null, j ? `Callback about ${j.title}` : 'General callback'])
+    const s = await getSettings()
+    const nums = String(s.admin_callback_numbers || '')
+      .split(',').map(x => normalizeMsisdn(x.trim())).filter((x): x is string => !!x)
+    for (const n of nums) {
+      await push(n, `📞 *Callback requested*\n👤 ${c.user.name || 'User'} • +${c.user.phone}${j ? `\n💼 ${j.title}` : ''}${op ? `\n👷 Operator: ${op.name}` : ''}`)
+    }
+    if (op) await push(op.phone, `📞 *New callback request* (assigned to you)\n👤 ${c.user.name || 'User'} • +${c.user.phone}${j ? `\n💼 ${j.title}` : ''}`)
+    await c.say(`✅ *Callback requested.* Our team will call you shortly on +${c.user.phone}.`)
+    return c.go('menu')
+  },
+})
+
+register('s_alerts', {
+  async enter(c) {
+    const sub = await one('SELECT * FROM field_subscriptions WHERE user_id=$1', [c.user.id])
+    const on = sub?.enabled ?? false
+    const n = sub?.category_ids?.length || 0
+    await c.menu({
+      text: `🔔 *Field subscriptions*\n${on ? `You are subscribed to *${n}* field${n === 1 ? '' : 's'}.` : 'You are not subscribed yet.'}\nWe message you whenever a job is posted in your chosen fields — no profile needed.`,
+      options: [{ id: 'pick', title: '🎯 Choose fields' }, { id: 'toggle', title: on ? '🔕 Turn off' : '🔔 Turn on' }, { id: 'home', title: '🏠 Main menu' }],
+    })
+  },
+  async on(c, i) {
+    if (i.id === 'pick') return pickCategories(c, { key: 'acats', next: 's_alerts_save', intro: 'Which *fields* should notify you when jobs are posted?' })
+    if (i.id === 'toggle') {
+      await q(
+        `INSERT INTO field_subscriptions(user_id, enabled) VALUES($1, NOT COALESCE((SELECT enabled FROM field_subscriptions WHERE user_id=$1), false))
+         ON CONFLICT (user_id) DO UPDATE SET enabled = NOT field_subscriptions.enabled, updated_at=now()`, [c.user.id])
+      return c.go('s_alerts')
+    }
     if (i.id === 'home') return c.go('menu')
   },
 })
 register('s_alerts_save', {
   async enter(c) {
-    await q('UPDATE seeker_profiles SET alert_category_ids=$2, alerts_enabled=true WHERE user_id=$1', [c.user.id, c.data.acats || []])
-    await c.say('✅ Alerts are on.')
+    await q(
+      `INSERT INTO field_subscriptions(user_id, category_ids, enabled) VALUES($1,$2,true)
+       ON CONFLICT (user_id) DO UPDATE SET category_ids=$2, enabled=true, updated_at=now()`, [c.user.id, c.data.acats || []])
+    await c.say('✅ You are subscribed. We will notify you here when matching jobs are posted.')
     await c.go('s_alerts')
   },
 })

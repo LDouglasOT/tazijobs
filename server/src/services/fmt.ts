@@ -23,6 +23,25 @@ export function jobCard(j: any): string {
   ].filter((x, i) => x !== '' || i > 4).join('\n').trim()
 }
 
+/** Limited teaser shown before the seeker pays the application fee. */
+export function jobPreview(j: any): string {
+  const docs = Array.isArray(j.required_documents) ? j.required_documents : []
+  return [
+    `*${j.title}*  _(J${j.ref_no})_`,
+    `🏢 ${j.company_name}${j.verified ? ' ✅' : ''}`,
+    j.path ? `🗂️ ${j.path}` : '',
+    `📍 ${j.location || '—'}   🕒 ${j.job_type || '—'}`,
+    j.skill_level ? `🧰 ${j.skill_level === 'unskilled' ? 'Unskilled / casual' : 'Skilled'}` : '',
+    j.deadline ? `⏳ Apply by ${dmy(j.deadline)}` : '',
+    '',
+    j.preview_summary || j.description?.slice(0, 160) || '',
+    docs.length ? `\n📎 Required documents: ${docs.map((d: any) => d.label).join(', ')}` : '',
+    '',
+    `💳 Application fee: *${ugx(j.application_fee || 0)}*`,
+    `_Pay to unlock full details and apply._`,
+  ].filter(Boolean).join('\n')
+}
+
 export function profileCard(p: any, reveal = false): string {
   return [
     `*${p.full_name}*${p.headline ? ` — ${p.headline}` : ''}`,

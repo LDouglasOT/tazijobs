@@ -23,6 +23,7 @@ app.use(cors({ origin: config.clientOrigin }))
 app.use(express.json({ limit: '1mb', verify: (req: any, _res, buf) => { req.rawBody = buf } }))
 app.use('/api/auth/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 20 }))
 app.get('/health', (_req, res) => res.json({ ok: true }))
+app.use('/uploads', express.static(path.resolve(process.cwd(), 'uploads')))
 app.use('/api', api)
 app.use(((err, _req, res, _next) => {
   const status = err?.name === 'ZodError' ? 400 : 500

@@ -1,6 +1,7 @@
 import { FormEvent, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, auth } from '../api'
+import SupportWidget from '../components/SupportWidget'
 
 export default function Login() {
   const nav = useNavigate()
@@ -17,6 +18,7 @@ export default function Login() {
   return (
     <div className="grid min-h-screen place-items-center px-4">
       <form onSubmit={submit} className="panel w-full max-w-sm p-8">
+        <div className="mb-1 font-display text-xl font-bold tracking-tight text-brand">TAZI<span className="text-accent">JOBS</span></div>
         <h1 className="text-2xl font-bold">Sign in</h1>
         <p className="mb-6 mt-1 text-sm text-muted">Manage numbers, jobs, people and payments.</p>
         <label className="label" htmlFor="email">Email</label>
@@ -26,6 +28,7 @@ export default function Login() {
         {error && <p role="alert" className="mb-3 text-sm text-danger">{error}</p>}
         <button className="btn-primary w-full" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
       </form>
+      <SupportWidget />
     </div>
   )
 }

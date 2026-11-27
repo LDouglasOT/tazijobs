@@ -41,6 +41,13 @@ Everything works with buttons and lists; if someone's WhatsApp can't render them
 - Payments: bot asks which MTN/Airtel number to charge → MarzPay prompt → webhook marks success → profile/job activates → WhatsApp confirmation. A once-a-minute poller covers missed webhooks.
 - No MarzPay keys set? Payments auto-succeed after 8 s so you can test locally.
 
+## TAZIJOBS PIPELINE
+
+- **Field operators:** add a number in **Field operators**; that phone gets a dedicated operator menu on WhatsApp (post skilled/unskilled jobs, my jobs, performance). Operators are recognised by phone and their jobs are monitored (views, applicants, paid, hired).
+- **Per-job application fee:** set when the job is first posted (or in **Jobs → edit**), admin-editable. Seekers see a limited preview first, then pay by Mobile Money to unlock full details and apply.
+- **Required documents:** attach document requirements in **Jobs → edit**; seekers are prompted to submit each one after paying.
+- **Skilled & unskilled** jobs share one menu, distinguished by a skill level you can filter in the dashboard.
+
 ## Other features
 
 Job moderation toggle · verified-employer badge · featured jobs · job reports · expiry and deadline handling · new-job alerts to matching subscribers · broadcasts with opt-out · per-day invite limits · banning users · outbound pacing and typing indicators to reduce ban risk · analytics (revenue, signups, jobs, applications, top fields).

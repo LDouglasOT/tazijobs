@@ -2,6 +2,8 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import crypto from 'node:crypto'
+import path from 'node:path'
+import fs from 'node:fs'
 import { z } from 'zod'
 import { q, one, getSettings, saveSettings } from './db.js'
 import { config } from './config.js'
@@ -10,14 +12,10 @@ import { settle } from './services/payments.js'
 import { parseWebhook } from './services/marzpay.js'
 import { fanOutAlerts, publishJob } from './services/jobsvc.js'
 import { push } from './services/notify.js'
-import { overseasApi } from './api/overseas.js'
 import { requireAuth } from './middleware/auth.js'
 
 export const api = Router()
 const wrap = (fn: (req: Request, res: Response) => Promise<any>) => (req: Request, res: Response, next: NextFunction) => fn(req, res).catch(next)
-
-// ───────── Overseas Recruitment Admin API ─────────
-api.use('/overseas', overseasApi)
 
 // ───────── MarzPay webhook (public, signature-checked when a secret is configured) ─────────
 api.post('/webhooks/marzpay', wrap(async (req, res) => {
@@ -50,6 +48,7 @@ api.get('/stats', wrap(async (_req, res) => {
   const [t] = await q(`SELECT
     (SELECT count(*) FROM users WHERE active_role='seeker')::int seekers,
     (SELECT count(*) FROM users WHERE active_role='employer')::int employers,
+    (SELECT count(*) FROM field_operators)::int operators,
     (SELECT count(*) FROM jobs WHERE status='active')::int active_jobs,
     (SELECT count(*) FROM jobs WHERE status='pending')::int pending_jobs,
     (SELECT count(*) FROM seeker_profiles WHERE subscription_expires_at > now())::int active_profiles,
@@ -129,15 +128,69 @@ api.get('/jobs', wrap(async (req, res) => {
      FROM jobs j JOIN companies co ON co.id=j.company_id LEFT JOIN categories c ON c.id=j.category_id
      WHERE ($1::text IS NULL OR j.status=$1) AND j.status <> 'draft' ORDER BY j.created_at DESC LIMIT 300`, [st]))
 }))
+api.post('/jobs', wrap(async (req, res) => {
+  const b = z.object({
+    company_id: z.string().nullish(),
+    title: z.string().min(1).max(200),
+    description: z.string().min(1),
+    location: z.string().max(120).nullish(),
+    job_type: z.string().max(40).nullish(),
+    salary: z.string().max(120).nullish(),
+    category_id: z.union([z.string(), z.number()]).nullish(),
+    application_fee: z.number().int().min(0).optional(),
+    skill_level: z.enum(['skilled', 'unskilled']).optional(),
+    required_documents: z.array(z.object({ key: z.string().regex(/^[a-z0-9_]+$/), label: z.string().min(1), description: z.string().nullish() })).optional(),
+  }).parse(req.body)
+  let companyId = b.company_id || null
+  if (!companyId) {
+    const u = await one(`INSERT INTO users(phone, name) VALUES('tazijobs','TAZIJOBS')
+       ON CONFLICT (phone) DO UPDATE SET name='TAZIJOBS' RETURNING id`)
+    const co = await one(`INSERT INTO companies(owner_id, name) VALUES($1,'TAZIJOBS')
+       ON CONFLICT (owner_id) DO UPDATE SET name='TAZIJOBS' RETURNING id`, [u!.id])
+    companyId = co!.id
+  }
+  const catId = b.category_id === undefined || b.category_id === null || b.category_id === '' ? null : Number(b.category_id)
+  const s = await getSettings()
+  const job = await one(
+    `INSERT INTO jobs(company_id, category_id, title, description, location, job_type, salary, status, application_fee, skill_level, required_documents, preview_summary)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id, ref_no`,
+    [companyId, catId, b.title, b.description, b.location || null, b.job_type || null, b.salary || null,
+     s.require_moderation ? 'pending' : 'active', b.application_fee || 0, b.skill_level || 'skilled',
+     JSON.stringify(b.required_documents || []), b.description.slice(0, 160)])
+  if (job && !s.require_moderation) await publishJob(job.id)
+  res.json(job)
+}))
 api.patch('/jobs/:id', wrap(async (req, res) => {
-  const b = z.object({ status: z.enum(['active', 'closed', 'rejected', 'pending']).optional(), featured: z.boolean().optional() }).parse(req.body)
-  if (b.status === 'active') await publishJob(req.params.id)
-  else if (b.status) await q('UPDATE jobs SET status=$2 WHERE id=$1', [req.params.id, b.status])
+  const b = z.object({
+    status: z.enum(['active', 'closed', 'rejected', 'pending']).optional(), featured: z.boolean().optional(),
+    application_fee: z.number().int().min(0).optional(), skill_level: z.enum(['skilled', 'unskilled']).optional(),
+    preview_summary: z.string().max(400).nullish(),
+    required_documents: z.array(z.object({ key: z.string().regex(/^[a-z0-9_]+$/), label: z.string().min(1), description: z.string().nullish() })).optional(),
+  }).parse(req.body)
+  if (b.status === 'active') {
+    const s = await getSettings()
+    await q(
+      `UPDATE jobs SET status='active', published_at=COALESCE(published_at, now()), expires_at=now() + ($2 || ' days')::interval WHERE id=$1`,
+      [req.params.id, String(s.job_duration_days)])
+    await fanOutAlerts(req.params.id).catch(() => {})
+  } else if (b.status) await q('UPDATE jobs SET status=$2 WHERE id=$1', [req.params.id, b.status])
   if (b.featured !== undefined) await q('UPDATE jobs SET featured=$2 WHERE id=$1', [req.params.id, b.featured])
+  if (b.application_fee !== undefined) await q('UPDATE jobs SET application_fee=$2 WHERE id=$1', [req.params.id, b.application_fee])
+  if (b.skill_level !== undefined) await q('UPDATE jobs SET skill_level=$2 WHERE id=$1', [req.params.id, b.skill_level])
+  if (b.preview_summary !== undefined) await q('UPDATE jobs SET preview_summary=$2 WHERE id=$1', [req.params.id, b.preview_summary])
+  if (b.required_documents !== undefined) await q('UPDATE jobs SET required_documents=$2 WHERE id=$1', [req.params.id, JSON.stringify(b.required_documents)])
   const j = await one('SELECT j.title, u.phone FROM jobs j JOIN companies co ON co.id=j.company_id JOIN users u ON u.id=co.owner_id WHERE j.id=$1', [req.params.id])
   if (j && b.status === 'active') push(j.phone, `✅ Your job *${j.title}* was approved and is now live.`)
   if (j && b.status === 'rejected') push(j.phone, `⚠️ Your job *${j.title}* was not approved. Please repost with clearer details.`)
   res.json({ ok: true })
+}))
+api.get('/jobs/:id', wrap(async (req, res) => {
+  const j = await one(
+    `SELECT j.*, co.name AS company, c.name AS category, fo.name AS operator, fo.phone AS operator_phone
+     FROM jobs j JOIN companies co ON co.id=j.company_id LEFT JOIN categories c ON c.id=j.category_id
+     LEFT JOIN field_operators fo ON fo.id=j.field_operator_id WHERE j.id=$1`, [req.params.id])
+  if (!j) return res.status(404).json({ error: 'Not found' })
+  res.json(j)
 }))
 api.delete('/jobs/:id', wrap(async (req, res) => { await q('DELETE FROM jobs WHERE id=$1', [req.params.id]); res.json({ ok: true }) }))
 
@@ -192,6 +245,107 @@ api.get('/applications', wrap(async (_req, res) => res.json(await q(
 api.get('/payments', wrap(async (_req, res) => res.json(await q(
   `SELECT p.id, p.purpose, p.amount, p.currency, p.msisdn, p.status, p.created_at, p.paid_at, u.phone, u.name FROM payments p JOIN users u ON u.id=p.user_id ORDER BY p.created_at DESC LIMIT 300`))))
 
+// ───────── withdrawals ─────────
+api.get('/withdrawals/balance', wrap(async (_req, res) => {
+  const [totalRevenue] = await q(`SELECT COALESCE(sum(amount),0)::int AS total FROM payments WHERE status='success'`)
+  const [totalWithdrawn] = await q(`SELECT COALESCE(sum(amount),0)::int AS total FROM withdrawals WHERE status='completed'`)
+  const available = (totalRevenue.total || 0) - (totalWithdrawn.total || 0)
+  res.json({ available: Math.max(0, available), totalRevenue: totalRevenue.total || 0, totalWithdrawn: totalWithdrawn.total || 0 })
+}))
+
+api.get('/withdrawals', wrap(async (_req, res) => res.json(await q(
+  `SELECT w.*, u.name AS admin_name FROM withdrawals w LEFT JOIN admins u ON u.id = w.admin_id ORDER BY w.created_at DESC LIMIT 300`))))
+
+const withdrawalBody = z.object({
+  amount: z.number().int().min(1),
+  method: z.enum(['mobile_money', 'bank_transfer']),
+  account: z.string().min(1),
+  notes: z.string().optional(),
+})
+
+api.post('/withdrawals', wrap(async (req, res) => {
+  const b = withdrawalBody.parse(req.body)
+  const [balance] = await q(`SELECT COALESCE(sum(amount),0)::int AS total FROM payments WHERE status='success'`)
+  const [withdrawn] = await q(`SELECT COALESCE(sum(amount),0)::int AS total FROM withdrawals WHERE status='completed'`)
+  const available = (balance.total || 0) - (withdrawn.total || 0)
+  if (b.amount > available) return res.status(400).json({ error: `Insufficient balance. Available: ${available}` })
+  const w = await one(
+    `INSERT INTO withdrawals(amount, method, account, notes) VALUES($1,$2,$3,$4) RETURNING *`,
+    [b.amount, b.method, b.account, b.notes ?? null]
+  )
+  res.json(w)
+}))
+
+api.patch('/withdrawals/:id', wrap(async (req, res) => {
+  const b = z.object({ status: z.enum(['completed', 'failed']), reference: z.string().optional(), admin_id: z.string().uuid().optional() }).parse(req.body)
+  const w = await one(
+    `UPDATE withdrawals SET status=$2, completed_at=CASE WHEN $2='completed' THEN now() END, reference=COALESCE($3, reference), admin_id=COALESCE($4, admin_id) WHERE id=$1 RETURNING *`,
+    [req.params.id, b.status, b.reference ?? null, b.admin_id ?? null]
+  )
+  if (!w) return res.status(404).json({ error: 'Not found' })
+  res.json(w)
+}))
+
+// ───────── field operators (TAZIJOBS pipeline) ─────────
+api.get('/operators', wrap(async (_req, res) => res.json(await q(
+  `SELECT fo.*, u.name AS user_name, u.active_role,
+     (SELECT count(*) FROM jobs j WHERE j.field_operator_id=fo.id)::int AS jobs,
+     (SELECT count(*) FROM jobs j WHERE j.field_operator_id=fo.id AND j.status='active')::int AS active_jobs,
+     (SELECT COALESCE(sum(j.views),0) FROM jobs j WHERE j.field_operator_id=fo.id)::int AS views,
+     (SELECT count(*) FROM applications a JOIN jobs j ON j.id=a.job_id WHERE j.field_operator_id=fo.id)::int AS applicants
+   FROM field_operators fo LEFT JOIN users u ON u.id=fo.user_id ORDER BY fo.created_at DESC LIMIT 300`))))
+
+const operatorBody = z.object({ name: z.string().min(1).max(120), phone: z.string().min(8), region: z.string().max(120).nullish(), status: z.enum(['active', 'suspended']).optional() })
+api.post('/operators', wrap(async (req, res) => {
+  const b = operatorBody.parse(req.body)
+  const phone = b.phone.replace(/\D/g, '')
+  const u = await one(
+    `INSERT INTO users(phone, name, active_role) VALUES($1,$2,'operator')
+     ON CONFLICT (phone) DO UPDATE SET active_role='operator', name=COALESCE(users.name, EXCLUDED.name) RETURNING id`, [phone, b.name])
+  const op = await one(
+    `INSERT INTO field_operators(user_id, phone, name, region) VALUES($1,$2,$3,$4)
+     ON CONFLICT (phone) DO UPDATE SET name=$3, region=$4, status='active' RETURNING *`, [u.id, phone, b.name, b.region ?? null])
+  res.json(op)
+}))
+api.patch('/operators/:id', wrap(async (req, res) => {
+  const b = operatorBody.partial().parse(req.body)
+  const op = await one('UPDATE field_operators SET name=COALESCE($2,name), region=COALESCE($3,region), status=COALESCE($4,status) WHERE id=$1 RETURNING *',
+    [req.params.id, b.name ?? null, b.region ?? null, b.status ?? null])
+  res.json(op)
+}))
+api.delete('/operators/:id', wrap(async (req, res) => {
+  const op = await one('SELECT user_id FROM field_operators WHERE id=$1', [req.params.id])
+  await q('DELETE FROM field_operators WHERE id=$1', [req.params.id])
+  if (op?.user_id) await q("UPDATE users SET active_role=NULL WHERE id=$1 AND active_role='operator'", [op.user_id])
+  res.json({ ok: true })
+}))
+api.get('/operators/:id/performance', wrap(async (req, res) => {
+  const op = await one('SELECT * FROM field_operators WHERE id=$1', [req.params.id])
+  if (!op) return res.status(404).json({ error: 'Not found' })
+  const [agg] = await q(
+    `SELECT count(*)::int jobs,
+       (count(*) FILTER (WHERE j.status='active'))::int active,
+       COALESCE(sum(j.views),0)::int views,
+       (SELECT count(*) FROM applications a JOIN jobs j2 ON j2.id=a.job_id WHERE j2.field_operator_id=$1)::int applicants,
+       (SELECT count(*) FROM applications a JOIN jobs j2 ON j2.id=a.job_id WHERE j2.field_operator_id=$1 AND a.fee_paid)::int paid,
+       (SELECT count(*) FROM applications a JOIN jobs j2 ON j2.id=a.job_id WHERE j2.field_operator_id=$1 AND a.status='hired')::int hired
+     FROM jobs j WHERE j.field_operator_id=$1`, [req.params.id])
+  res.json(agg)
+}))
+
+// ───────── document uploads (dashboard) ─────────
+const uploadsDir = path.resolve(process.cwd(), 'uploads')
+api.post('/uploads', wrap(async (req, res) => {
+  const b = z.object({ name: z.string().min(1), content: z.string().min(1) }).parse(req.body) // base64
+  fs.mkdirSync(uploadsDir, { recursive: true })
+  const safe = b.name.replace(/[^\w.\-]+/g, '_').slice(0, 120)
+  const file = `${Date.now()}_${safe}`
+  fs.writeFileSync(path.join(uploadsDir, file), Buffer.from(b.content, 'base64'))
+  res.json({ file_name: b.name, file_path: '/uploads/' + file })
+}))
+api.get('/applications/:id/documents', wrap(async (req, res) => res.json(await q(
+  `SELECT * FROM application_documents WHERE application_id=$1 ORDER BY created_at`, [req.params.id]))))
+
 // ───────── settings + broadcast ─────────
 api.get('/settings', wrap(async (_req, res) => res.json(await getSettings())))
 api.put('/settings', wrap(async (req, res) => {
@@ -199,6 +353,7 @@ api.put('/settings', wrap(async (req, res) => {
     seeker_fee: z.number().int().min(0).max(10000), seeker_period_days: z.number().int().min(1).max(365), job_post_fee: z.number().int().min(0),
     job_duration_days: z.number().int().min(1).max(365), require_moderation: z.boolean(), max_active_jobs: z.number().int().min(1),
     invites_per_day: z.number().int().min(1), alert_max_recipients: z.number().int().min(0), brand: z.string().min(1).max(40),
+    admin_callback_numbers: z.string().max(500),
   }).partial().parse(req.body)
   await saveSettings(b); res.json(await getSettings())
 }))

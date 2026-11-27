@@ -4,8 +4,8 @@ import { Ctx, states, globals, resolve, type Input } from './core.js'
 import './flows/home.js'
 import './flows/seeker.js'
 import './flows/employer.js'
+import './flows/operator.js'
 import './flows/talent.js'
-import './flows/overseas/index.js'
 
 export type { Input }
 export interface Origin { sessionId: string; jid: string; phone: string; pushName?: string }

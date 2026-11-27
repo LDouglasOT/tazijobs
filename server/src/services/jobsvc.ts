@@ -74,10 +74,18 @@ export async function fanOutAlerts(jobId: string) {
   const job = await getJob(jobId)
   if (!job) return
   const path = job.category_id ? await related([job.category_id]) : []
+  // Subscribers via field_subscriptions (no profile needed) + legacy profile alerts
   const rows = await q(
-    `SELECT u.phone FROM seeker_profiles p JOIN users u ON u.id = p.user_id
-     WHERE p.alerts_enabled AND p.subscription_expires_at > now() AND NOT u.opted_out
-       AND (cardinality(p.alert_category_ids) = 0 OR p.alert_category_ids && $1::int[]) LIMIT $2`,
+    `SELECT DISTINCT u.phone FROM (
+       SELECT u.phone, fs.category_ids AS cats
+         FROM field_subscriptions fs JOIN users u ON u.id = fs.user_id
+        WHERE fs.enabled AND NOT u.opted_out AND NOT u.banned
+       UNION
+       SELECT u.phone, p.alert_category_ids AS cats
+         FROM seeker_profiles p JOIN users u ON u.id = p.user_id
+        WHERE p.alerts_enabled AND p.subscription_expires_at > now() AND NOT u.opted_out AND NOT u.banned
+     ) sub
+     WHERE cardinality(sub.cats) = 0 OR sub.cats && $1::int[] LIMIT $2`,
     [path, s.alert_max_recipients])
   for (const r of rows) {
     await push(r.phone, `🔔 *New job match*\n\n*${job.title}*\n🏢 ${job.company_name} • 📍 ${job.location || '—'}`, [

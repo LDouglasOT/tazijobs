@@ -7,10 +7,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "migrate": "tsx src/migrate.ts",
-    "migrate:overseas": "tsx src/migrate_overseas.ts",
     "seed": "tsx src/seed.ts",
-    "seed:overseas": "tsx src/seed_overseas.ts",
-    "seed:jobs": "tsx src/seed_jobs.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

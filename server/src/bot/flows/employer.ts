@@ -177,7 +177,9 @@ onGlobal('app', async (c, [action, id]) => {
      JOIN users u ON u.id=a.seeker_id LEFT JOIN seeker_profiles p ON p.user_id=a.seeker_id WHERE a.id=$1`, [id])
   if (!a || a.owner_id !== c.user.id) return c.say('That applicant could not be found.')
   if (action === 'view') {
-    await c.wa.text(c.jid, `*Applicant for ${a.title}*\n\n${profileCard({ ...a, phone: a.seeker_phone }, true)}${a.note ? `\n\n💬 “${a.note}”` : ''}\n\nStatus: *${a.app_status}*`)
+    const docs = await q('SELECT doc_label, file_name, note, status FROM application_documents WHERE application_id=$1', [id])
+    const docText = docs.length ? `\n\n📎 *Documents*\n` + docs.map(d => `• ${d.doc_label}: ${d.file_name || d.note || '—'} (${d.status})`).join('\n') : ''
+    await c.wa.text(c.jid, `*Applicant for ${a.title}*\n\n${profileCard({ ...a, phone: a.seeker_phone }, true)}${a.note ? `\n\n💬 “${a.note}”` : ''}${docText}\n\nStatus: *${a.app_status}*${a.fee_paid ? ' • 💰 fee paid' : ''}`)
     return c.menu({
       text: 'Update status', options: a.app_status === 'shortlisted'
         ? [{ id: `app:hired:${id}`, title: '🎉 Mark hired' }, { id: `app:rejected:${id}`, title: '✖️ Decline' }, { id: 'nav:menu', title: '🏠 Menu' }]

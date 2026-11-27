@@ -23,6 +23,7 @@ export default function Settings() {
           <Field label="Invitations per employer per day"><input className="input" type="number" min={1} value={s.invites_per_day} onChange={num('invites_per_day')} /></Field>
           <Field label="Max people alerted per new job" hint="Keeps numbers safe from spam flags."><input className="input" type="number" min={0} value={s.alert_max_recipients} onChange={num('alert_max_recipients')} /></Field>
         </div>
+        <Field label="Admin callback WhatsApp numbers" hint="Comma-separated numbers (e.g. 0772123456, 0701234567). These receive a WhatsApp message whenever someone requests a callback."><input className="input" value={s.admin_callback_numbers || ''} onChange={e => setS({ ...s, admin_callback_numbers: e.target.value })} /></Field>
         <label className="mb-5 flex items-start gap-3 text-sm"><input type="checkbox" className="mt-1" checked={s.require_moderation} onChange={e => setS({ ...s, require_moderation: e.target.checked })} />
           <span><b>Approve jobs before they go live</b><br /><span className="text-muted">New jobs wait on the Jobs page until you approve them.</span></span></label>
         <div className="flex items-center gap-3"><button className="btn-primary">Save settings</button>{msg && <span className="text-sm text-muted">{msg}</span>}</div>

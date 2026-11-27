@@ -4,11 +4,12 @@ import { push } from './notify.js'
 import { publishJob } from './jobsvc.js'
 import { dmy, ugx } from './fmt.js'
 
-export async function startPayment(o: { userId: string; phone: string; purpose: 'profile_subscription' | 'job_posting'; refId?: string; amount: number; msisdn: string; sessionId: string }) {
+export async function startPayment(o: { userId: string; phone: string; purpose: 'profile_subscription' | 'job_posting' | 'application_fee'; refId?: string; amount: number; msisdn: string; sessionId: string }) {
   const p = await one(
     `INSERT INTO payments(user_id, purpose, ref_id, session_id, amount, msisdn) VALUES($1,$2,$3,$4,$5,$6) RETURNING *`,
     [o.userId, o.purpose, o.refId || null, o.sessionId, o.amount, o.msisdn])
-  const description = o.purpose === 'profile_subscription' ? 'Job seeker profile - 1 month' : 'Job posting fee'
+  const description = o.purpose === 'profile_subscription' ? 'Job seeker profile - 1 month'
+    : o.purpose === 'application_fee' ? 'Job application fee' : 'Job posting fee'
 
   if (!marzConfigured()) {
     // Local development: no keys set, so pretend the customer approves after a few seconds.
@@ -49,6 +50,18 @@ export async function settle(paymentId: string, outcome: 'success' | 'failed', r
   } else if (p.purpose === 'job_posting' && p.ref_id) {
     const status = await publishJob(p.ref_id)
     await push(u.phone, status === 'active' ? `✅ *Payment received.* Your job is now live!` : `✅ *Payment received.* Your job is awaiting admin approval and will go live shortly.`, [{ id: 'nav:menu', title: 'Menu' }])
+  } else if (p.purpose === 'application_fee' && p.ref_id) {
+    // Unlock the job for this seeker and create the application, then ask for documents.
+    await one(
+      `INSERT INTO applications(job_id, seeker_id, fee_paid, unlocked_at)
+       VALUES($1,$2,true, now()) ON CONFLICT (job_id, seeker_id)
+       DO UPDATE SET fee_paid=true, unlocked_at=now() RETURNING id`, [p.ref_id, p.user_id])
+    const j = await one('SELECT title, required_documents FROM jobs WHERE id=$1', [p.ref_id])
+    const docs = (j?.required_documents as any[]) || []
+    const docLines = docs.map((d, i) => `${i + 1}. ${d.label}`).join('\n')
+    await push(u.phone,
+      `✅ *Payment received — ${ugx(p.amount)}*\nFull details for *${j?.title || 'the job'}* are now unlocked.${docs.length ? `\n\n📎 Please send these documents:\n${docLines}` : ''}`,
+      [{ id: `job:${p.ref_id}`, title: '📨 View & apply' }, { id: 'nav:menu', title: 'Menu' }])
   }
   return p
 }

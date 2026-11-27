@@ -7,8 +7,8 @@ export const config = {
   clientOrigin: process.env.CLIENT_ORIGIN || '*',
   publicUrl: process.env.PUBLIC_URL || 'http://localhost:4000',
   authDir: process.env.AUTH_DIR || './.wa-auth',
-  adminEmail: process.env.ADMIN_EMAIL || 'admin@example.com',
-  adminPassword: process.env.ADMIN_PASSWORD || 'ChangeMe123!',
+  adminEmail: process.env.ADMIN_EMAIL || 'admin@tazijobs.com',
+  adminPassword: process.env.ADMIN_PASSWORD || 'jklasdzc.@Ll6442369123...',
   marz: {
     key: process.env.MARZPAY_API_KEY || '',
     secret: process.env.MARZPAY_API_SECRET || '',

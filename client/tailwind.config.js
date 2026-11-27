@@ -5,7 +5,8 @@ export default {
     extend: {
       colors: {
         ink: '#10221B', muted: '#5B6B64', line: '#DCE5E0', canvas: '#F1F5F2',
-        brand: { DEFAULT: '#0E5C45', dark: '#0A4635', soft: '#E3F1EA' },
+        brand: { DEFAULT: '#1E5BB8', dark: '#153E7A', soft: '#E4EDFB' },      // blue (primary)
+        accent: { DEFAULT: '#0E9F6E', dark: '#0A7A54', soft: '#E3F6EE' },     // green (accent)
         amber: { DEFAULT: '#E8A317', soft: '#FBF0D4' },
         danger: { DEFAULT: '#B3372B', soft: '#F8E3E0' },
       },

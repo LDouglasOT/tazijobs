@@ -21,7 +21,10 @@ export const SETTING_DEFAULTS = {
   max_active_jobs: 20,
   invites_per_day: 30,
   alert_max_recipients: 200,
-  brand: 'JobLink',
+  brand: 'TAZIJOBS',
+  default_apply_fee: 0,            // default per-job application fee for new jobs
+  operator_commission_enabled: false,
+  admin_callback_numbers: '',        // comma-separated WhatsApp numbers to notify on callback requests
 }
 export type Settings = typeof SETTING_DEFAULTS
 
