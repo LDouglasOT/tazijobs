@@ -140,7 +140,7 @@ async function manage(c: Ctx, jobId: string) {
   const inv = await one('SELECT count(*)::int n FROM invites WHERE job_id=$1', [jobId])
   await c.wa.text(c.jid, `*${j.title}* _(J${j.ref_no})_\nStatus: *${j.status}*${j.expires_at ? ` • expires ${dmy(j.expires_at)}` : ''}\n👁️ ${j.views} views • 📨 ${apps.n} applicants • 💌 ${inv.n} invites`)
   const open = j.status === 'active'
-  await c.menu({ text: 'Manage this job', options: [{ id: 'apps', title: '👥 Applicants' }, { id: open ? 'close' : 'reopen', title: open ? '🔒 Close job' : '🔓 Reopen job' }, { id: 'back', title: '⬅️ My jobs' }] })
+  await c.menu({ text: 'Manage this job', options: [{ id: 'apps', title: '👥 Applicants' }, { id: open ? 'close' : 'reopen', title: open ? '🔒 Close job' : '🔓 Reopen job' }, { id: 'back', title: '⬅️ My jobs' }, { id: 'home', title: '🏠 Main menu' }] })
 }
 
 register('e_manage', {
@@ -161,7 +161,7 @@ register('e_manage', {
       if (!rows.length) { await c.say('No applicants yet. Try *Find talent* to invite people.'); return manage(c, id) }
       return c.menu({
         text: '👥 Applicants', button: 'View',
-        options: [...rows.map(r => ({ id: 'app:view:' + r.id, title: r.full_name, desc: `${r.headline || ''} • ${r.status}` })), { id: 'back', title: '⬅️ Back' }],
+        options: [...rows.map(r => ({ id: 'app:view:' + r.id, title: r.full_name, desc: `${r.headline || ''} • ${r.status}` })), { id: 'back', title: '⬅️ Back' }, { id: 'home', title: '🏠 Main menu' }],
       })
     }
     // No button clicked - re-show the menu

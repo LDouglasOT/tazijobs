@@ -29,7 +29,7 @@ register('t_results', {
     const rows = await searchProfiles({ cats: c.data.tcats || [], location: f.location, minExp: f.minExp })
     if (!rows.length) {
       await c.say('😕 No active profiles match yet. Try fewer filters or a broader field.')
-      return c.menu({ text: 'What next?', options: [{ id: 'again', title: '🔍 New search' }, { id: 'home', title: '🏠 Menu' }] })
+      return c.menu({ text: 'What next?', options: [{ id: 'again', title: '🔍 New search' }, { id: 'home', title: '🏠 Main menu' }] })
     }
     await c.menu({
       text: `Found *${rows.length}* candidate${rows.length > 1 ? 's' : ''}. Tap to view a profile.`, button: 'View candidates',
@@ -45,7 +45,7 @@ register('t_results', {
       c.data.cand = p.user_id
       c.conv.state = 't_profile'; await c.save()
       await c.wa.text(c.jid, profileCard(p) + '\n\n_Contact details are shared once they accept your invitation._')
-      return c.menu({ text: 'Interested?', options: [{ id: 'invite', title: '💌 Invite to a job' }, { id: 'back', title: '⬅️ Back to results' }, { id: 'home', title: '🏠 Menu' }] })
+      return c.menu({ text: 'Interested?', options: [{ id: 'invite', title: '💌 Invite to a job' }, { id: 'back', title: '⬅️ Back to results' }, { id: 'home', title: '🏠 Main menu' }] })
     }
     return states.t_results.enter!(c)
   },
@@ -61,10 +61,10 @@ register('t_profile', {
          WHERE co.owner_id=$1 AND j.status='active' ORDER BY j.published_at DESC LIMIT 30`, [c.user.id])
       if (!jobs.length) {
         await c.say('You need an *active job* to invite someone to.')
-        return c.menu({ text: 'Post one now?', options: [{ id: 'post', title: '➕ Post a job' }, { id: 'back', title: '⬅️ Back' }] })
+        return c.menu({ text: 'Post one now?', options: [{ id: 'post', title: '➕ Post a job' }, { id: 'back', title: '⬅️ Back' }, { id: 'home', title: '🏠 Main menu' }] })
       }
       c.conv.state = 't_pick_job'; await c.save()
-      return c.menu({ text: 'Invite them to which job?', button: 'Choose job', options: jobs.map(j => ({ id: 'j:' + j.id, title: j.title, desc: j.location || '' })) })
+      return c.menu({ text: 'Invite them to which job?', button: 'Choose job', options: [...jobs.map(j => ({ id: 'j:' + j.id, title: j.title, desc: j.location || '' })), { id: 'home', title: '🏠 Main menu' }] })
     }
     if (i.id === 'post') return c.go('e_post')
   },
@@ -82,7 +82,7 @@ register('t_pick_job', {
     c.conv.state = 't_note'; c.data._opts = []; await c.save()
     return c.menu({
       text: 'Add a short personal message for the candidate, or skip:',
-      options: [{ id: 'skip', title: '⏭️ Skip' }, { id: 'home', title: '🏠 Menu' }],
+      options: [{ id: 'skip', title: '⏭️ Skip' }, { id: 'home', title: '🏠 Main menu' }],
       button: 'Choose',
     })
   },
@@ -102,7 +102,7 @@ register('t_note', {
         `💌 *${j.company}* invited you to apply for *${j.title}*\n📍 ${j.location || '—'} • ${j.job_type || ''}${j.salary ? ` • ${j.salary}` : ''}`,
         [{ id: `inv:accept:${inv.id}`, title: '✅ Accept' }, { id: `inv:decline:${inv.id}`, title: '✖️ Decline' }, { id: `job:${c.data.inviteJob}`, title: 'View job' }])
       await c.say('✅ Invitation sent. You will be notified when they respond.')
-      await c.menu({ text: 'What next?', options: [{ id: 'back', title: '⬅️ More candidates' }, { id: 'home', title: '🏠 Menu' }] })
+      await c.menu({ text: 'What next?', options: [{ id: 'back', title: '⬅️ More candidates' }, { id: 'home', title: '🏠 Main menu' }] })
       c.conv.state = 't_after'; await c.save()
       return
     }
@@ -120,7 +120,7 @@ register('t_note', {
       `💌 *${j.company}* invited you to apply for *${j.title}*\n📍 ${j.location || '—'} • ${j.job_type || ''}${j.salary ? ` • ${j.salary}` : ''}${note ? `\n\n“${note}”` : ''}`,
       [{ id: `inv:accept:${inv.id}`, title: '✅ Accept' }, { id: `inv:decline:${inv.id}`, title: '✖️ Decline' }, { id: `job:${c.data.inviteJob}`, title: 'View job' }])
     await c.say('✅ Invitation sent. You will be notified when they respond.')
-    await c.menu({ text: 'What next?', options: [{ id: 'back', title: '⬅️ More candidates' }, { id: 'home', title: '🏠 Menu' }] })
+    await c.menu({ text: 'What next?', options: [{ id: 'back', title: '⬅️ More candidates' }, { id: 'home', title: '🏠 Main menu' }] })
     c.conv.state = 't_after'; await c.save()
   },
 })

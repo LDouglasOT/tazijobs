@@ -51,7 +51,7 @@ async function showJob(c: Ctx, jobId: string, back: string) {
   c.conv.state = 's_job'
   await c.save()
   await c.wa.text(c.jid, jobCard(j))
-  await c.menu({ text: 'What next?', options: [{ id: 'apply', title: '📨 Apply now' }, { id: 'save', title: '💾 Save job' }, { id: 'more', title: '⋯ More' }] })
+  await c.menu({ text: 'What next?', options: [{ id: 'apply', title: '📨 Apply now' }, { id: 'save', title: '💾 Save job' }, { id: 'more', title: '⋯ More' }, { id: 'home', title: '🏠 Main menu' }] })
 }
 
 register('s_job', {
@@ -61,7 +61,7 @@ register('s_job', {
     if (i.id === 'save') {
       await q('INSERT INTO saved_jobs(user_id, job_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [c.user.id, jobId])
       await c.say('💾 Saved. Find it under *Saved jobs*.')
-      return c.menu({ text: 'What next?', options: [{ id: 'apply', title: '📨 Apply now' }, { id: 'more', title: '⋯ More' }] })
+      return c.menu({ text: 'What next?', options: [{ id: 'apply', title: '📨 Apply now' }, { id: 'more', title: '⋯ More' }, { id: 'home', title: '🏠 Main menu' }] })
     }
     if (i.id === 'more') {
       return c.menu({ text: 'More options', options: [{ id: 'back', title: '⬅️ Back to results' }, { id: 'report', title: '🚩 Report this job' }, { id: 'home', title: '🏠 Main menu' }] })
@@ -288,8 +288,8 @@ onGlobal('inv', async (c, [action, id]) => {
     c.data.job = inv.jid; c.data.back = 's_invites'
     await c.wa.text(c.jid, `💌 *${inv.company}* invited you to apply for *${inv.title}*${inv.message ? `\n\n“${inv.message}”` : ''}`)
     return c.menu({ text: inv.status === 'pending' ? 'Would you like to accept?' : `You already responded: ${inv.status}.`, options: inv.status === 'pending'
-      ? [{ id: `inv:accept:${id}`, title: '✅ Accept' }, { id: `inv:decline:${id}`, title: '✖️ Decline' }, { id: `job:${inv.jid}`, title: 'View job' }]
-      : [{ id: `job:${inv.jid}`, title: 'View job' }, { id: 'nav:menu', title: 'Menu' }] })
+      ? [{ id: `inv:accept:${id}`, title: '✅ Accept' }, { id: `inv:decline:${id}`, title: '✖️ Decline' }, { id: `job:${inv.jid}`, title: 'View job' }, { id: 'home', title: '🏠 Main menu' }]
+      : [{ id: `job:${inv.jid}`, title: 'View job' }, { id: 'home', title: '🏠 Main menu' }] })
   }
   if (inv.status !== 'pending') return c.say(`You already responded to this invitation (${inv.status}).`)
   if (action === 'accept') {
@@ -301,7 +301,7 @@ onGlobal('inv', async (c, [action, id]) => {
     const p = await one('SELECT * FROM seeker_profiles WHERE user_id=$1', [c.user.id])
     await push(inv.employer_phone, `✅ *${p.full_name}* accepted your invitation for *${inv.title}*.\n\n📞 +${c.user.phone}\nhttps://wa.me/${c.user.phone}`)
     await c.say(`✅ Accepted. *${inv.company}* now has your contact and will reach out. You can also apply to the job directly.`)
-    return c.menu({ text: 'Apply now?', options: [{ id: `job:${inv.jid}`, title: '📨 View & apply' }, { id: 'nav:menu', title: '🏠 Menu' }] })
+    return c.menu({ text: 'Apply now?', options: [{ id: `job:${inv.jid}`, title: '📨 View & apply' }, { id: 'home', title: '🏠 Main menu' }] })
   }
   if (action === 'decline') {
     await q(`UPDATE invites SET status='declined' WHERE id=$1`, [id])

@@ -7,7 +7,7 @@ register('role', {
   async enter(c) {
     await c.menu({
       text: 'Who are you today?',
-      options: [{ id: 'seeker', title: '🔎 I need a job' }, { id: 'employer', title: '🏢 I am hiring' }],
+      options: [{ id: 'seeker', title: '🔎 I need a job' }, { id: 'employer', title: '🏢 I am hiring' }, { id: 'home', title: '🏠 Main menu' }],
     })
   },
   async on(c, i) {
