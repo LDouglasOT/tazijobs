@@ -9,6 +9,7 @@
 //   node scripts/deploy.mjs --skip-install  # skip npm install
 //   node scripts/deploy.mjs --skip-migrate  # skip DB migrations
 //   node scripts/deploy.mjs --build-only    # prepare only, do not start the server
+//   node scripts/deploy.mjs --no-pm2        # run in foreground (npm start) instead of PM2
 //   node scripts/deploy.mjs --port 4000     # override PORT for the started server
 
 import { spawnSync } from 'node:child_process'
@@ -32,9 +33,9 @@ const log = (msg) => console.log(`${C.cyan}▸${C.reset} ${msg}`)
 const ok = (msg) => console.log(`${C.green}✓${C.reset} ${msg}`)
 const fail = (msg) => { console.error(`${C.red}✗${C.reset} ${msg}`); process.exit(1) }
 
-function run(command, args, { inherit = true } = {}) {
+function run(command, args, { inherit = true, env } = {}) {
   log(`${command} ${args.join(' ')}`)
-  const res = spawnSync(command, args, { cwd: root, stdio: inherit ? 'inherit' : 'pipe', shell: process.platform === 'win32' })
+  const res = spawnSync(command, args, { cwd: root, stdio: inherit ? 'inherit' : 'pipe', shell: process.platform === 'win32', env: env ? { ...process.env, ...env } : process.env })
   if (res.error) fail(`Failed to run ${command}: ${res.error.message}`)
   if (res.status !== 0) fail(`${command} ${args.join(' ')} exited with code ${res.status}`)
   return res
@@ -84,12 +85,26 @@ if (has('--build-only')) {
 
 // 6. Start the API (serves the built dashboard)
 const port = value('--port', process.env.PORT || '4000')
-log(`Starting API on :${port} ${C.dim}(Ctrl+C to stop)${C.reset}`)
-const server = spawnSync(npm, ['start'], {
-  cwd: root,
-  stdio: 'inherit',
-  shell: process.platform === 'win32',
-  env: { ...process.env, PORT: port },
-})
-if (server.error) fail(`Failed to start server: ${server.error.message}`)
-process.exit(server.status ?? 0)
+
+if (has('--no-pm2')) {
+  log(`Starting API on :${port} ${C.dim}(foreground, Ctrl+C to stop)${C.reset}`)
+  const server = spawnSync(npm, ['start'], {
+    cwd: root,
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+    env: { ...process.env, PORT: port },
+  })
+  if (server.error) fail(`Failed to start server: ${server.error.message}`)
+  process.exit(server.status ?? 0)
+} else {
+  // PM2 (recommended for the VPS)
+  const pm2 = isWindows ? 'pm2.cmd' : 'pm2'
+  const check = spawnSync(pm2, ['-v'], { cwd: root, stdio: 'pipe', shell: process.platform === 'win32' })
+  if (check.error || check.status !== 0) {
+    fail('PM2 not found. Install it with: npm install -g pm2  (then re-run, or use --no-pm2)')
+  }
+  log(`Starting/reloading with PM2 on :${port}`)
+  run(pm2, ['startOrReload', 'ecosystem.config.cjs', '--update-env'], { env: { ...process.env, PORT: port } })
+  run(pm2, ['save'])
+  ok('Deployed under PM2. Logs: pm2 logs tazijobs')
+}
