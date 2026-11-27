@@ -5,55 +5,88 @@ export interface Opt { id: string; title: string; desc?: string }
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
 
-/** Outbound wrapper for one linked number: paces messages and falls back to numbered text. */
+/**
+ * Outbound wrapper for one linked number: paces messages, waits for the socket to
+ * (re)connect, retries on transient "Connection Closed" drops, and falls back to
+ * numbered text. The socket is resolved lazily via `getSock` so an in-flight send
+ * survives a reconnect (the manager swaps in a fresh socket on the same session id).
+ */
 export class Wa {
   private chain: Promise<any> = Promise.resolve()
-  private x: any
-  constructor(public sock: any, public sessionId: string) {
-    this.x = makeVoidExtrasSocket(sock)
+  private getSock: () => any
+  constructor(getSock: (() => any) | any, public sessionId: string) {
+    this.getSock = typeof getSock === 'function' ? getSock : () => getSock
   }
 
-  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+  private extras(sock: any) { return makeVoidExtrasSocket(sock) }
+
+  /** Wait until the current socket is open (has creds/user), up to ~15s. */
+  private async waitForOpen(timeoutMs = 15000): Promise<any> {
+    const start = Date.now()
+    for (;;) {
+      const sock = this.getSock()
+      if (sock && sock.user) return sock
+      if (Date.now() - start > timeoutMs) return this.getSock()
+      await sleep(250)
+    }
+  }
+
+  private isClosed(e: any): boolean {
+    const code = e?.output?.statusCode ?? e?.statusCode
+    return code === 428 || /connection closed|precondition|not open|connection error|socket close/i.test(String(e?.message || ''))
+  }
+
+  private enqueue<T>(fn: (sock: any) => Promise<T>): Promise<T> {
     const run = this.chain.then(async () => {
-      await sleep(350 + Math.random() * 500)
-      return fn()
+      for (let attempt = 0; ; attempt++) {
+        const sock = await this.waitForOpen()
+        if (!sock) throw new Error('WhatsApp socket unavailable')
+        try {
+          await sleep(350 + Math.random() * 500)
+          return await fn(sock)
+        } catch (e: any) {
+          if (this.isClosed(e) && attempt < 3) { await sleep(1500); continue }
+          throw e
+        }
+      }
     })
     this.chain = run.catch(() => {})
     return run
   }
 
-  async typing(jid: string) {
-    try { await this.sock.sendPresenceUpdate('composing', jid) } catch {}
+  async typing(jid: string, sock?: any) {
+    try { await (sock || this.getSock())?.sendPresenceUpdate('composing', jid) } catch {}
   }
 
   text(jid: string, text: string) {
-    return this.enqueue(async () => {
-      await this.typing(jid)
-      return this.sock.sendMessage(jid, { text })
+    return this.enqueue(async (sock) => {
+      await this.typing(jid, sock)
+      return sock.sendMessage(jid, { text })
     })
   }
 
   /** Up to 3 quick-reply buttons. Falls back to a numbered list if the client can't render them. */
   buttons(jid: string, text: string, opts: Opt[], footer?: string) {
-    return this.enqueue(async () => {
+    return this.enqueue(async (sock) => {
       try {
-        await this.typing(jid)
-        return await this.x.sendButton(jid, {
+        await this.typing(jid, sock)
+        return await this.extras(sock).sendButton(jid, {
           text, footer,
           buttons: opts.slice(0, 3).map(o => ({ id: o.id, text: clip(o.title, 20) })),
         })
-      } catch {
-        return this.sock.sendMessage(jid, { text: numbered(text, opts) })
+      } catch (e) {
+        if (this.isClosed(e)) throw e
+        return sock.sendMessage(jid, { text: numbered(text, opts) })
       }
     })
   }
 
   /** Single-select list (max 10 rows). */
   list(jid: string, o: { title?: string; text: string; button?: string; section?: string; footer?: string; options: Opt[] }) {
-    return this.enqueue(async () => {
+    return this.enqueue(async (sock) => {
       try {
-        await this.typing(jid)
-        return await this.x.sendList(jid, {
+        await this.typing(jid, sock)
+        return await this.extras(sock).sendList(jid, {
           title: clip(o.title || ' ', 24),
           text: o.text,
           footer: o.footer,
@@ -65,8 +98,9 @@ export class Wa {
             })),
           }],
         })
-      } catch {
-        return this.sock.sendMessage(jid, { text: numbered(o.text, o.options) })
+      } catch (e) {
+        if (this.isClosed(e)) throw e
+        return sock.sendMessage(jid, { text: numbered(o.text, o.options) })
       }
     })
   }

@@ -31,6 +31,7 @@ function extractInput(raw: any): Input | null {
 
 class SessionManager extends EventEmitter {
   private socks = new Map<string, Wa>()
+  private raw = new Map<string, any>()
   private timers = new Map<string, NodeJS.Timeout>()
   private seen = new Set<string>()
   private locks = new Map<string, Promise<any>>()
@@ -61,8 +62,9 @@ class SessionManager extends EventEmitter {
       auth: state, version, printQRInTerminal: false, browser: Browsers.macOS('Chrome'),
       logger: pino({ level: 'silent' }) as any, markOnlineOnConnect: false, syncFullHistory: false,
     })
-    const wa = new Wa(sock, id)
+    const wa = new Wa(() => this.raw.get(id), id)
     this.socks.set(id, wa)
+    this.raw.set(id, sock)
     await this.setStatus(id, 'connecting')
 
     if (pairPhone && !sock.authState.creds.registered) {
@@ -87,6 +89,7 @@ class SessionManager extends EventEmitter {
       if (u.connection === 'close') {
         const code = u.lastDisconnect?.error?.output?.statusCode
         this.socks.delete(id)
+        this.raw.delete(id)
         if (code === DisconnectReason.loggedOut) {
           rmSync(join(config.authDir, id), { recursive: true, force: true })
           await this.setStatus(id, 'logged_out')
@@ -132,13 +135,15 @@ class SessionManager extends EventEmitter {
 
   private stopSocket(id: string) {
     clearTimeout(this.timers.get(id))
-    const old = this.socks.get(id)
-    if (old) { try { old.sock.end(undefined) } catch {} this.socks.delete(id) }
+    const raw = this.raw.get(id)
+    if (raw) { try { raw.end(undefined) } catch {} }
+    this.raw.delete(id)
+    this.socks.delete(id)
   }
 
   async logout(id: string) {
-    const wa = this.socks.get(id)
-    try { await wa?.sock.logout() } catch {}
+    const raw = this.raw.get(id)
+    try { await raw?.logout() } catch {}
     this.stopSocket(id)
     rmSync(join(config.authDir, id), { recursive: true, force: true })
     await this.setStatus(id, 'logged_out')
