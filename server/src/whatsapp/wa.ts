@@ -14,38 +14,54 @@ const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…'
 export class Wa {
   private chain: Promise<any> = Promise.resolve()
   private getSock: () => any
-  constructor(getSock: (() => any) | any, public sessionId: string) {
+  private isOpen: () => boolean
+  private onDead: () => void
+  constructor(
+    getSock: (() => any) | any,
+    public sessionId: string,
+    isOpen: () => boolean = () => true,
+    onDead: () => void = () => {},
+  ) {
     this.getSock = typeof getSock === 'function' ? getSock : () => getSock
+    this.isOpen = isOpen
+    this.onDead = onDead
   }
 
   private extras(sock: any) { return makeVoidExtrasSocket(sock) }
 
-  /** Wait until the current socket is open (has creds/user), up to ~15s. */
-  private async waitForOpen(timeoutMs = 15000): Promise<any> {
+  /** Wait until the session is open (connected), up to ~20s. */
+  private async waitForOpen(timeoutMs = 20000): Promise<any> {
     const start = Date.now()
     for (;;) {
       const sock = this.getSock()
-      if (sock && sock.user) return sock
+      if (sock && this.isOpen()) return sock
       if (Date.now() - start > timeoutMs) return this.getSock()
-      await sleep(250)
+      await sleep(300)
     }
   }
 
   private isClosed(e: any): boolean {
     const code = e?.output?.statusCode ?? e?.statusCode
-    return code === 428 || /connection closed|precondition|not open|connection error|socket close/i.test(String(e?.message || ''))
+    return code === 428 || /connection closed|precondition|not open|connection error|socket close|connection replaced/i.test(String(e?.message || ''))
   }
 
   private enqueue<T>(fn: (sock: any) => Promise<T>): Promise<T> {
     const run = this.chain.then(async () => {
+      const ATTEMPTS = 6
       for (let attempt = 0; ; attempt++) {
         const sock = await this.waitForOpen()
-        if (!sock) throw new Error('WhatsApp socket unavailable')
+        if (!sock) { this.onDead(); throw new Error('WhatsApp socket unavailable') }
         try {
           await sleep(350 + Math.random() * 500)
           return await fn(sock)
         } catch (e: any) {
-          if (this.isClosed(e) && attempt < 3) { await sleep(1500); continue }
+          if (this.isClosed(e) && attempt < ATTEMPTS) {
+            // Connection dropped mid-send: wait for the manager to reconnect, then retry.
+            await sleep(2000)
+            continue
+          }
+          // Exhausted retries on a dead socket — ask the manager to force a fresh session.
+          if (this.isClosed(e)) this.onDead()
           throw e
         }
       }

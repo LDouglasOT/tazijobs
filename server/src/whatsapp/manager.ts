@@ -32,6 +32,8 @@ function extractInput(raw: any): Input | null {
 class SessionManager extends EventEmitter {
   private socks = new Map<string, Wa>()
   private raw = new Map<string, any>()
+  private open = new Set<string>()
+  private lastKick = new Map<string, number>()
   private timers = new Map<string, NodeJS.Timeout>()
   private seen = new Set<string>()
   private locks = new Map<string, Promise<any>>()
@@ -62,7 +64,12 @@ class SessionManager extends EventEmitter {
       auth: state, version, printQRInTerminal: false, browser: Browsers.macOS('Chrome'),
       logger: pino({ level: 'silent' }) as any, markOnlineOnConnect: false, syncFullHistory: false,
     })
-    const wa = new Wa(() => this.raw.get(id), id)
+    const wa = new Wa(
+      () => this.raw.get(id),
+      id,
+      () => this.open.has(id),
+      () => this.kick(id),
+    )
     this.socks.set(id, wa)
     this.raw.set(id, sock)
     await this.setStatus(id, 'connecting')
@@ -82,12 +89,15 @@ class SessionManager extends EventEmitter {
       if (u.qr) { this.lastQr.set(id, u.qr); this.emit('qr', { id, qr: u.qr }); await this.setStatus(id, 'qr') }
       if (u.connection === 'open') {
         this.lastQr.delete(id)
+        this.open.add(id)
         const phone = String(sock.user?.id || '').split(':')[0].split('@')[0]
         await this.setStatus(id, 'connected', { phone })
         log.info({ id, phone }, 'whatsapp connected')
       }
       if (u.connection === 'close') {
         const code = u.lastDisconnect?.error?.output?.statusCode
+        log.warn({ id, code }, 'whatsapp connection closed')
+        this.open.delete(id)
         this.socks.delete(id)
         this.raw.delete(id)
         if (code === DisconnectReason.loggedOut) {
@@ -137,8 +147,18 @@ class SessionManager extends EventEmitter {
     clearTimeout(this.timers.get(id))
     const raw = this.raw.get(id)
     if (raw) { try { raw.end(undefined) } catch {} }
+    this.open.delete(id)
     this.raw.delete(id)
     this.socks.delete(id)
+  }
+
+  /** Force a fresh session for an id whose socket is wedged (throttled to avoid storms). */
+  private kick(id: string) {
+    const now = Date.now()
+    if (now - (this.lastKick.get(id) || 0) < 15000) return
+    this.lastKick.set(id, now)
+    log.warn({ id }, 'socket dead after retries — restarting session')
+    this.start(id).catch(e => log.error(e, 'kick restart failed'))
   }
 
   async logout(id: string) {
