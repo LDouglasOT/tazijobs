@@ -9,6 +9,7 @@ export const config = {
   authDir: process.env.AUTH_DIR || './.wa-auth',
   adminEmail: process.env.ADMIN_EMAIL || 'admin@tazijobs.com',
   adminPassword: process.env.ADMIN_PASSWORD || 'jklasdzc.@Ll6442369123...',
+  supportPhone: process.env.SUPPORT_PHONE || '+256783473420',
   marz: {
     key: process.env.MARZPAY_API_KEY || '',
     secret: process.env.MARZPAY_API_SECRET || '',

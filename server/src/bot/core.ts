@@ -1,4 +1,5 @@
 import { q } from '../db.js'
+import { config } from '../config.js'
 import type { Wa, Opt } from '../whatsapp/wa.js'
 
 export interface Input { id?: string; text?: string }
@@ -55,8 +56,14 @@ export class Ctx {
     this.data._page = page
     this.data._opts = opts
     await this.save()
-    if (opts.length <= 3) await this.wa.buttons(this.jid, spec.text, opts, spec.footer)
-    else await this.wa.list(this.jid, { ...spec, options: opts })
+    const support: Opt = { id: 'support:call', title: '📞 Call support', call: config.supportPhone }
+    if (opts.length <= 3) {
+      await this.wa.buttons(this.jid, spec.text, [...opts, support], spec.footer)
+    } else {
+      await this.wa.list(this.jid, { ...spec, options: opts })
+      // Lists can't host a dialer row, so attach a one-tap call button right after.
+      await this.wa.buttons(this.jid, 'Need help? Tap below to call us.', [support])
+    }
     console.log('[CTX DEBUG] menu sent')
   }
 }

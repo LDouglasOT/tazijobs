@@ -1,6 +1,6 @@
 import { makeVoidExtrasSocket } from '@sasa-dev/void-baileys'
 
-export interface Opt { id: string; title: string; desc?: string }
+export interface Opt { id: string; title: string; desc?: string; call?: string }
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
@@ -81,18 +81,21 @@ export class Wa {
     })
   }
 
-  /** Up to 3 quick-reply buttons. Falls back to a numbered list if the client can't render them. */
+  /** Up to 3 quick-reply buttons plus an optional call button. Falls back to a numbered list if the client can't render them. */
   buttons(jid: string, text: string, opts: Opt[], footer?: string) {
     return this.enqueue(async (sock) => {
+      const quick = opts.filter(o => !o.call).slice(0, 3)
+      const call = opts.find(o => o.call)
+      const flow: any[] = [
+        ...quick.map(o => ({ id: o.id, text: clip(o.title, 20) })),
+        ...(call ? [{ call: call.call, text: clip(call.title, 20) }] : []),
+      ]
       try {
         await this.typing(jid, sock)
-        return await this.extras(sock).sendButton(jid, {
-          text, footer,
-          buttons: opts.slice(0, 3).map(o => ({ id: o.id, text: clip(o.title, 20) })),
-        })
+        return await this.extras(sock).sendButton(jid, { text, footer, buttons: flow })
       } catch (e) {
         if (this.isClosed(e)) throw e
-        return sock.sendMessage(jid, { text: numbered(text, opts) })
+        return sock.sendMessage(jid, { text: numbered(text, quick) })
       }
     })
   }

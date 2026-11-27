@@ -1,5 +1,12 @@
 import { q, one, getSettings } from '../../db.js'
+import { config } from '../../config.js'
 import { register, onGlobal, states } from '../core.js'
+
+// Fallback for clients that can't render the dialer button: still surface the number.
+onGlobal('support', async (c) => {
+  const digits = config.supportPhone.replace(/\D/g, '')
+  await c.say(`📞 *Contact support*\nCall: tel:${config.supportPhone}\nWhatsApp: https://wa.me/${digits}`)
+})
 
 register('start', {
   async enter(c) {
