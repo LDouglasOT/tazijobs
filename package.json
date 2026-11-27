@@ -7,7 +7,8 @@
     "migrate": "npm run migrate -w server",
     "seed": "npm run seed -w server",
     "build": "npm run build -w client && npm run build -w server",
-    "start": "npm run start -w server"
+    "start": "npm run start -w server",
+    "deploy": "node scripts/deploy.mjs"
   },
   "devDependencies": { "concurrently": "^9.0.0" }
 }
